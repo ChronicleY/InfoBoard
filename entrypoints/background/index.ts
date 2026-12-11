@@ -283,6 +283,7 @@ function findActiveCategory(value: string, taxonomy: Awaited<ReturnType<typeof g
 }
 
 export default defineBackground(() => {
+  console.log("[bg] build 2026-12-11 redirect-only (no body sniffing)");
 
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((error) => {
     console.error("Unable to configure the side panel action:", error);

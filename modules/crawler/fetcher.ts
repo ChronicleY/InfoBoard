@@ -1,6 +1,13 @@
 const BOARD_HOME = "https://www1.szu.edu.cn/board/";
 
-/** The session is genuinely gone — the request landed on the CAS login gate. */
+/**
+ * The session is genuinely gone — the request landed on the CAS login gate.
+ *
+ * The board answers every unauthenticated request with a 302 to
+ * /manage/caslogin.asp (verified for /board/, infolist.asp and view.asp), so
+ * this is currently only kept for callers' instanceof checks; fetchBoardPage
+ * detects the login gate purely via redirect responses.
+ */
 export class SSOExpiredError extends Error {
   constructor(url: string) {
     super(`SSO session expired while fetching ${url}. Please log in to www1.szu.edu.cn.`);
@@ -31,10 +38,6 @@ function isRedirectResponse(response: Response): boolean {
   );
 }
 
-function hasLoginForm(text: string): boolean {
-  return text.includes("统一身份认证平台") || text.includes("casLoginForm");
-}
-
 function decodeBoardHtml(buffer: ArrayBuffer): string {
   // The board serves GB2312/GBK. Decode with GBK first, fall back to UTF-8 when
   // the page turns out to be unicode (lots of replacement characters).
@@ -46,50 +49,22 @@ function decodeBoardHtml(buffer: ArrayBuffer): string {
   return html;
 }
 
-// The board's ASPSESSIONID cookie is issued without a SameSite attribute, so
-// Chrome treats it as SameSite=Lax. The background service worker fetches from
-// a cross-site (chrome-extension://) context, where Lax cookies are dropped —
-// the server then sees an anonymous visitor and bounces us to the CAS login,
-// which reads as "登录已过期" even though the user is logged in.
-// Re-issue the cookie as SameSite=None + Secure (the board is HTTPS-only) so
-// our fetches actually carry the session. The cache avoids rewriting it on
-// every detail-page fetch during a crawl.
-let ensuredSessionCookie: string | null = null;
-
-async function ensureBoardSession(): Promise<void> {
-  try {
-    const cookies = await chrome.cookies.getAll({ url: BOARD_HOME });
-    const session = cookies.find((cookie) => cookie.name.startsWith("ASPSESSIONID"));
-    if (!session) {
-      ensuredSessionCookie = null;
-      return;
-    }
-    const key = `${session.name}=${session.value}`;
-    if (key === ensuredSessionCookie) return;
-    await chrome.cookies.set({
-      url: BOARD_HOME,
-      name: session.name,
-      value: session.value,
-      path: session.path || "/",
-      httpOnly: session.httpOnly,
-      secure: true,
-      sameSite: "no_restriction",
-      ...(session.expirationDate ? { expirationDate: session.expirationDate } : {}),
-    });
-    ensuredSessionCookie = key;
-  } catch (err) {
-    console.warn("[fetcher] Failed to relax session cookie SameSite:", err);
-  }
-}
-
 /**
  * Fetch a board page with the current session.
  *
- * Throws {@link SSOExpiredError} when the request hits the CAS login gate, and
- * {@link BoardRedirectError} for any other redirect.
+ * The extension's service worker is exempt from SameSite cookie restrictions
+ * for hosts in host_permissions, so the ASPSESSIONID cookie is sent as-is.
+ * Unauthenticated requests are answered by the board with a 302 to the CAS
+ * gate, which surfaces here as an opaque redirect.
+ *
+ * Throws {@link BoardRedirectError} when the request hits a redirect — for the
+ * main board page that means the login gate, for individual articles it is
+ * usually a deleted post and must be skipped. Never sniff the HTML for login
+ * markers: notice titles/bodies legitimately contain strings like
+ * "统一身份认证平台" (e.g. "关于统一身份认证平台紧急维护的通知"), which used to
+ * abort the whole crawl with a false "登录已过期".
  */
 export async function fetchBoardPage(url: string): Promise<string> {
-  await ensureBoardSession();
   console.log(`[fetcher] Fetching: ${url}`);
   const response = await fetch(url, { credentials: "include", redirect: "manual" });
 
@@ -100,10 +75,6 @@ export async function fetchBoardPage(url: string): Promise<string> {
   const buffer = await response.arrayBuffer();
   const html = decodeBoardHtml(buffer);
   console.log(`[fetcher] Response: ${buffer.byteLength} bytes`);
-
-  if (hasLoginForm(html)) {
-    throw new SSOExpiredError(url);
-  }
 
   return html;
 }
