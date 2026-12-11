@@ -46,6 +46,42 @@ function decodeBoardHtml(buffer: ArrayBuffer): string {
   return html;
 }
 
+// The board's ASPSESSIONID cookie is issued without a SameSite attribute, so
+// Chrome treats it as SameSite=Lax. The background service worker fetches from
+// a cross-site (chrome-extension://) context, where Lax cookies are dropped —
+// the server then sees an anonymous visitor and bounces us to the CAS login,
+// which reads as "登录已过期" even though the user is logged in.
+// Re-issue the cookie as SameSite=None + Secure (the board is HTTPS-only) so
+// our fetches actually carry the session. The cache avoids rewriting it on
+// every detail-page fetch during a crawl.
+let ensuredSessionCookie: string | null = null;
+
+async function ensureBoardSession(): Promise<void> {
+  try {
+    const cookies = await chrome.cookies.getAll({ url: BOARD_HOME });
+    const session = cookies.find((cookie) => cookie.name.startsWith("ASPSESSIONID"));
+    if (!session) {
+      ensuredSessionCookie = null;
+      return;
+    }
+    const key = `${session.name}=${session.value}`;
+    if (key === ensuredSessionCookie) return;
+    await chrome.cookies.set({
+      url: BOARD_HOME,
+      name: session.name,
+      value: session.value,
+      path: session.path || "/",
+      httpOnly: session.httpOnly,
+      secure: true,
+      sameSite: "no_restriction",
+      ...(session.expirationDate ? { expirationDate: session.expirationDate } : {}),
+    });
+    ensuredSessionCookie = key;
+  } catch (err) {
+    console.warn("[fetcher] Failed to relax session cookie SameSite:", err);
+  }
+}
+
 /**
  * Fetch a board page with the current session.
  *
@@ -53,6 +89,7 @@ function decodeBoardHtml(buffer: ArrayBuffer): string {
  * {@link BoardRedirectError} for any other redirect.
  */
 export async function fetchBoardPage(url: string): Promise<string> {
+  await ensureBoardSession();
   console.log(`[fetcher] Fetching: ${url}`);
   const response = await fetch(url, { credentials: "include", redirect: "manual" });
 
