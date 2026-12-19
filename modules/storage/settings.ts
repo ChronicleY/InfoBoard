@@ -4,6 +4,7 @@ const DEFAULT_SETTINGS: Settings = {
   userCollege: "",
   userCourses: [],
   storageDays: 7,
+  newsRouting: true,
 };
 
 export async function getSettings(): Promise<Settings> {

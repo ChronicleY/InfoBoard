@@ -1,3 +1,4 @@
+import { routeArticle } from "../../modules/classifier/intent";
 import { filterNotices } from "../../modules/utils/notices";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import type { Article, Settings } from "../../modules/types";
@@ -15,15 +16,37 @@ import { useCrawlStatus } from "./hooks/useCrawlStatus";
 type PersonalMatch = "relevant" | "irrelevant" | "neutral";
 
 export default function App() {
-  const { articles, loading } = useNotices();
+  const { articles: stored, loading } = useNotices();
   const { categories } = useCategories();
   const { crawlState, startCrawl } = useCrawlStatus();
 
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const hasNews = categories.some(category => category.id === "news");
+  const enabled = hasNews && (settings?.newsRouting ?? true);
+
+  async function toggleRouting(newsRouting: boolean) {
+    setSaving(true);
+    setSaveError(false);
+    try {
+      const response = await chrome.runtime.sendMessage({ type: "settings:save", settings: { newsRouting } });
+      if (!response?.success) throw new Error(response?.error);
+    } catch {
+      setSaveError(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const articles = useMemo(() => enabled
+    ? stored.map(article => routeArticle(article, categories))
+    : stored, [stored, enabled, categories]);
+  const changes = enabled ? articles.filter(article => article.routingLabel).length : 0;
   const [activeCategory, setActiveCategory] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [reclassifyArticle, setReclassifyArticle] = useState<Article | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
-  const [settings, setSettings] = useState<Settings | null>(null);
 
   useEffect(() => {
     let initial = true;
@@ -131,6 +154,16 @@ export default function App() {
         onSettings={() => chrome.runtime.openOptionsPage()}
       />
       <SearchBar value={searchQuery} onChange={setSearchQuery} />
+      {hasNews && (
+        <label className="mx-4 mb-2 flex items-center gap-2 text-xs text-gray-600">
+          <input type="checkbox" checked={enabled} disabled={saving} onChange={event => void toggleRouting(event.target.checked)}
+            className="accent-szu-red" />
+          新闻分流
+          <span className="ml-auto text-[11px] text-gray-500">
+            {saveError ? "保存失败，请重试" : enabled ? changes + " 篇调整" : "显示原分类"}
+          </span>
+        </label>
+      )}
       <CategoryTabs
         categories={categories}
         counts={categoryCounts}
@@ -149,7 +182,7 @@ export default function App() {
           expandedIds={expandedIds}
           personalMatches={personalMatches}
           onToggleExpand={toggleExpand}
-          onReclassify={setReclassifyArticle}
+          onReclassify={article => setReclassifyArticle(stored.find(item => item.id === article.id) ?? article)}
         />
       )}
       {reclassifyArticle && (

@@ -19,6 +19,9 @@ export interface Article {
   classificationConfidence?: number;
   needsReview?: boolean;
   manuallyClassified?: boolean;
+  // Derived by the side panel only. Never written back to storage.
+  routingLabel?: string;
+  audienceHint?: string;
   competitionMatch: string | null;
   favorite: boolean;
   crawledAt: number;
@@ -55,6 +58,7 @@ export interface Settings {
   userCollege: string;
   userCourses: string[];
   storageDays: number;
+  newsRouting: boolean;
 }
 
 export interface IndexEntry {

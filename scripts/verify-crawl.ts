@@ -63,6 +63,12 @@ function failure(reply: Reply) {
 async function main() {
   await import("../entrypoints/offscreen/classifier.worker");
   background.main();
+  const { getSettings, saveSettings } = await import("../modules/storage/settings");
+  db.settings = { storageDays: 7, userCollege: "", userCourses: ["math"] };
+  assert.equal((await getSettings()).newsRouting, true);
+  await saveSettings({ newsRouting: false });
+  assert.equal((await getSettings()).newsRouting, false);
+  assert.deepEqual((await getSettings()).userCourses, ["math"]);
   assert.equal(success(await send("crawl:status")).lastCrawlStatus, "error");
   let calls = 0;
   globalThis.fetch = async () => {

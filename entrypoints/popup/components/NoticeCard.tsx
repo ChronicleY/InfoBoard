@@ -123,6 +123,14 @@ export default function NoticeCard({ article, expanded, personalMatch, onToggleE
                   </span>
                 )}
                 <span className="text-[10px] text-gray-400">{article.section}</span>
+                {article.audienceHint && (
+                  <span className="text-[10px] text-gray-600">面向{article.audienceHint}</span>
+                )}
+                {article.routingLabel && (
+                  <span className="text-[10px] text-blue-700 bg-blue-50 px-1 py-0.5 rounded">
+                    {article.routingLabel}
+                  </span>
+                )}
                 {article.competitionMatch && (
                   <span className="inline-flex items-center gap-0.5 text-[10px] text-szu-gold bg-yellow-50 px-1.5 py-0.5 rounded font-medium">
                     {article.competitionMatch}
