@@ -1,20 +1,3 @@
-const BOARD_HOME = "https://www1.szu.edu.cn/board/";
-
-/**
- * The session is genuinely gone — the request landed on the CAS login gate.
- *
- * The board answers every unauthenticated request with a 302 to
- * /manage/caslogin.asp (verified for /board/, infolist.asp and view.asp), so
- * this is currently only kept for callers' instanceof checks; fetchBoardPage
- * detects the login gate purely via redirect responses.
- */
-export class SSOExpiredError extends Error {
-  constructor(url: string) {
-    super(`SSO session expired while fetching ${url}. Please log in to www1.szu.edu.cn.`);
-    this.name = "SSOExpiredError";
-  }
-}
-
 /**
  * The server redirected somewhere we did not expect (deleted post, anti-bot
  * interstitial, http→https bounce, …). This is NOT necessarily a login failure,
@@ -49,48 +32,40 @@ function decodeBoardHtml(buffer: ArrayBuffer): string {
   return html;
 }
 
-/**
- * Fetch a board page with the current session.
- *
- * The extension's service worker is exempt from SameSite cookie restrictions
- * for hosts in host_permissions, so the ASPSESSIONID cookie is sent as-is.
- * Unauthenticated requests are answered by the board with a 302 to the CAS
- * gate, which surfaces here as an opaque redirect.
- *
- * Throws {@link BoardRedirectError} when the request hits a redirect — for the
- * main board page that means the login gate, for individual articles it is
- * usually a deleted post and must be skipped. Never sniff the HTML for login
- * markers: notice titles/bodies legitimately contain strings like
- * "统一身份认证平台" (e.g. "关于统一身份认证平台紧急维护的通知"), which used to
- * abort the whole crawl with a false "登录已过期".
- */
+export const BOARD_HOME = "https://www1.szu.edu.cn/board/";
+
 export async function fetchBoardPage(url: string): Promise<string> {
-  console.log(`[fetcher] Fetching: ${url}`);
-  const response = await fetch(url, { credentials: "include", redirect: "manual" });
-
-  if (isRedirectResponse(response)) {
-    throw new BoardRedirectError(url);
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(url, {
+        credentials: "include", redirect: "manual", signal: controller.signal,
+      });
+      if (isRedirectResponse(response)) throw new BoardRedirectError(url);
+      if (!response.ok) {
+        if (!attempt && response.status >= 500) continue;
+        throw new Error("公文通请求失败，HTTP " + response.status);
+      }
+      return decodeBoardHtml(await response.arrayBuffer());
+    } catch (error) {
+      if (controller.signal.aborted || error instanceof TypeError) {
+        if (!attempt) continue;
+        throw new Error("无法连接公文通，请检查网络后重试");
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
-
-  const buffer = await response.arrayBuffer();
-  const html = decodeBoardHtml(buffer);
-  console.log(`[fetcher] Response: ${buffer.byteLength} bytes`);
-
-  return html;
 }
 
-/**
- * Probe whether the current session can access the board.
- * Uses the same GBK decoding path as the crawler so the two never disagree.
- */
-export async function checkSSO(): Promise<boolean> {
+// Only a redirect on the board home page is a login signal.
+export async function sessionExpired(): Promise<boolean> {
   try {
-    console.log("[fetcher] Checking SSO status...");
     await fetchBoardPage(BOARD_HOME);
-    console.log("[fetcher] SSO check: session valid");
-    return true;
-  } catch (err) {
-    console.log("[fetcher] SSO check: session unavailable:", String(err));
     return false;
+  } catch (error) {
+    return error instanceof BoardRedirectError;
   }
 }

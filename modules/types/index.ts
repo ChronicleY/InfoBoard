@@ -298,7 +298,7 @@ export type Message =
   | { type: "classifier:rollback" }
   | { type: "settings:get" }
   | { type: "settings:save"; settings: Partial<Settings> }
-  | { type: "check:sso" };
+  | { type: "archive:cleanup" };
 
 export type MessageResponse<T = void> = {
   success: true;

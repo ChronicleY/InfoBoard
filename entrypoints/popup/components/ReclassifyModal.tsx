@@ -5,10 +5,9 @@ interface ReclassifyModalProps {
   article: Article;
   categories: CategoryDef[];
   onClose: () => void;
-  onReclassified: () => void;
 }
 
-export default function ReclassifyModal({ article, categories, onClose, onReclassified }: ReclassifyModalProps) {
+export default function ReclassifyModal({ article, categories, onClose }: ReclassifyModalProps) {
   const [selected, setSelected] = useState(article.categoryId ?? categories.find((category) => category.name === article.category)?.id ?? "other");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -24,7 +23,6 @@ export default function ReclassifyModal({ article, categories, onClose, onReclas
         categoryId: selected,
       });
       if (!response?.success) throw new Error(response?.error ?? "保存分类失败");
-      await onReclassified();
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { Article } from "../modules/types";
 import { classifyWithModel, trainClassifier } from "../modules/classifier/naiveBayes";
 import {
+  cleanupArchive,
   commitRollback,
   commitTrainedModel,
   getClassifierState,
@@ -118,6 +119,13 @@ async function main() {
   assert.equal(writes - beforeRollback, 1, "Rollback must use one atomic storage write");
   assert.deepEqual((await getClassifierState()).current, initial, "Rollback must restore complete pipeline");
   assert.equal((await getArticle("review-1"))?.category, "校园生活");
+  await deleteArticles(["review-3"]);
+  assert.equal(await cleanupArchive(), 1);
+  assert.equal(await cleanupArchive(), 0);
+  assert.ok(database["classifier:articleArchive:review-1"]);
+  assert.ok(database["classifier:articleArchive:review-2"]);
+  assert.equal(database["classifier:articleArchive:review-3"], undefined);
+  assert.equal((await getLatestTrainingExamples()).length, 2);
   console.log("Classifier storage review passed");
 }
 

@@ -15,6 +15,7 @@
     "verify:classification": "tsx scripts/verify-classification.ts",
     "verify:storage": "tsx scripts/verify-classifier-storage.ts",
     "verify:taxonomy": "tsx scripts/verify-taxonomy-review.ts",
+    "verify:crawl": "tsx scripts/verify-crawl.ts",
     "verify:news": "tsx scripts/verify-news-boundaries.ts"
   },
   "dependencies": {

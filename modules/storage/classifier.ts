@@ -62,6 +62,23 @@ export async function archiveArticlesUnsafe(articles: Article[]): Promise<void> 
   await chrome.storage.local.set(writes);
 }
 
+// Keep all live articles and every manual training example, even after expiry.
+export function cleanupArchive(): Promise<number> {
+  return serializeStorageWrite(async () => {
+    const data = await chrome.storage.local.get(["meta:index", FEEDBACK_KEY, ARCHIVE_INDEX_KEY]);
+    const live = (data["meta:index"] ?? []) as IndexEntry[];
+    const labels = (data[FEEDBACK_KEY] ?? []) as ClassifierLabelRecord[];
+    const ids = (data[ARCHIVE_INDEX_KEY] ?? []) as string[];
+    const keep = new Set([...live.map(item => item.id), ...labels.map(item => item.articleId)]);
+    const stale = ids.filter(id => !keep.has(id));
+    if (stale.length) {
+      await chrome.storage.local.remove(stale.map(archiveKey));
+      await chrome.storage.local.set({ [ARCHIVE_INDEX_KEY]: ids.filter(id => keep.has(id)) });
+    }
+    return stale.length;
+  });
+}
+
 export interface ClassifierStorageState {
   current: ClassifierModel | null;
   previous: ClassifierModel | null;

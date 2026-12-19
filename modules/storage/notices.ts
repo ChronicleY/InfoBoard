@@ -114,12 +114,22 @@ export async function deleteArticles(ids: string[]): Promise<void> {
   return serializeStorageWrite(async () => deleteArticlesUnsafe(ids));
 }
 
+// Read favorites and remove expired IDs under the same lock as user edits.
+export function deleteMatchingArticles(matches: (article: Article) => boolean): Promise<number> {
+  return serializeStorageWrite(async () => {
+    const ids = (await getArticles()).filter(matches).map(article => article.id);
+    if (ids.length) await deleteArticlesUnsafe(ids);
+    return ids.length;
+  });
+}
+
 async function deleteArticlesUnsafe(ids: string[]): Promise<void> {
   await chrome.storage.local.remove(ids.map((id) => articleKey(id)));
 
   const indexRes = await chrome.storage.local.get("meta:index");
   const entries = (indexRes["meta:index"] || []) as IndexEntry[];
-  const filtered = entries.filter((e) => !ids.includes(e.id));
+  const removed = new Set(ids);
+  const filtered = entries.filter((e) => !removed.has(e.id));
   await chrome.storage.local.set({ "meta:index": filtered });
 }
 

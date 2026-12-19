@@ -195,6 +195,12 @@ export function parseBoardDetail(html: string): {
     bodyText = extractBodyFallback(bodyCell || html);
   }
 
+  // A notice may contain only a poster or an attachment.
+  if (!bodyText && !/<(?:img|a)\b/i.test(bodyCell)) {
+    throw new Error("公文详情缺少正文");
+  }
+  if (!bodyCell && !publishDate) throw new Error("无法识别公文详情页");
+
   const summary = bodyText.substring(0, 500);
 
   let location: string | null = null;

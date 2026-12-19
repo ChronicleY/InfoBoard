@@ -10,11 +10,10 @@ interface NoticeCardProps {
   personalMatch?: PersonalMatch;
   onToggleExpand: (id: string) => void;
   onReclassify?: (article: Article) => void;
-  onRefresh: () => void;
 }
 
-export default function NoticeCard({ article, expanded, personalMatch, onToggleExpand, onReclassify, onRefresh }: NoticeCardProps) {
-  const [favorite, setFavorite] = useState(article.favorite);
+export default function NoticeCard({ article, expanded, personalMatch, onToggleExpand, onReclassify }: NoticeCardProps) {
+  const favorite = article.favorite;
   const [showMenu, setShowMenu] = useState(false);
   const [menuPos, setMenuPos] = useState({ x: 0, y: 0 });
 
@@ -58,9 +57,7 @@ export default function NoticeCard({ article, expanded, personalMatch, onToggleE
   const handleFavorite = async (e: React.MouseEvent) => {
     e.stopPropagation();
     const newFav = !favorite;
-    setFavorite(newFav);
     await chrome.runtime.sendMessage({ type: "notice:favorite", id: article.id, favorite: newFav });
-    onRefresh();
   };
 
   const handleOpenLink = async (e: React.MouseEvent) => {
@@ -72,7 +69,6 @@ export default function NoticeCard({ article, expanded, personalMatch, onToggleE
   const handleDelete = async () => {
     await chrome.runtime.sendMessage({ type: "notice:delete", id: article.id });
     setShowMenu(false);
-    onRefresh();
   };
 
   const handleReclassifyAction = () => {

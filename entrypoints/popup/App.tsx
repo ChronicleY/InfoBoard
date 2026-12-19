@@ -1,3 +1,4 @@
+import { filterNotices } from "../../modules/utils/notices";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import type { Article, Settings } from "../../modules/types";
 import { SZU_COLLEGES, COLLEGE_ALIASES } from "../../modules/types";
@@ -14,28 +15,32 @@ import { useCrawlStatus } from "./hooks/useCrawlStatus";
 type PersonalMatch = "relevant" | "irrelevant" | "neutral";
 
 export default function App() {
-  const { articles, loading, refresh } = useNotices();
+  const { articles, loading } = useNotices();
   const { categories } = useCategories();
-  const { crawlState, startCrawl, checkSSO } = useCrawlStatus(refresh);
+  const { crawlState, startCrawl } = useCrawlStatus();
 
   const [activeCategory, setActiveCategory] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [ssoValid, setSsoValid] = useState<boolean | null>(null);
   const [reclassifyArticle, setReclassifyArticle] = useState<Article | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [settings, setSettings] = useState<Settings | null>(null);
 
   useEffect(() => {
-    checkSSO().then((valid) => {
-      setSsoValid(valid);
-      if (valid) startCrawl();
-    });
-  }, []);
-
-  useEffect(() => {
+    let initial = true;
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === "local" && changes.settings?.newValue) {
+        initial = false;
+        setSettings(changes.settings.newValue as Settings);
+      }
+    };
+    chrome.storage.onChanged.addListener(onChanged);
     chrome.runtime.sendMessage({ type: "settings:get" }).then((res) => {
-      if (res?.success) setSettings(res.data as Settings);
+      if (initial && res?.success) setSettings(res.data as Settings);
     });
+    return () => {
+      initial = false;
+      chrome.storage.onChanged.removeListener(onChanged);
+    };
   }, []);
 
   const toggleExpand = useCallback((id: string) => {
@@ -99,47 +104,30 @@ export default function App() {
     return map;
   }, [articles, settings]);
 
-  const filteredArticles = useMemo(() => {
-    return articles.filter((a) => {
-      if (activeCategory === "favorites") return a.favorite;
-      if (activeCategory !== "all" && (a.categoryId ?? categories.find((category) => category.name === a.category)?.id) !== activeCategory) return false;
-      if (searchQuery) {
-        const q = searchQuery.toLowerCase();
-        return (
-          a.title.toLowerCase().includes(q) ||
-          a.summary.toLowerCase().includes(q) ||
-          a.publisher.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [articles, activeCategory, searchQuery, categories]);
+  const filteredArticles = useMemo(() => filterNotices(articles, activeCategory, searchQuery, categories),
+    [articles, activeCategory, searchQuery, categories]);
 
-  const categoryCounts = categories.reduce<Record<string, number>>((acc, cat) => {
-    acc[cat.id] = articles.filter((a) => a.categoryId === cat.id || (!a.categoryId && a.category === cat.name)).length;
-    return acc;
-  }, {});
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const article of articles) {
+      const id = article.categoryId ?? categories.find(cat => cat.name === article.category)?.id;
+      if (id) counts[id] = (counts[id] ?? 0) + 1;
+    }
+    return counts;
+  }, [articles, categories]);
 
   const totalCount = articles.length;
   const favoriteCount = articles.filter((a) => a.favorite).length;
 
-  const handleRefresh = async () => {
-    const valid = await checkSSO();
-    setSsoValid(valid);
-    if (valid) {
-      await startCrawl();
-    }
-  };
-
-  if (ssoValid === false) {
-    return <LoginPrompt onRetry={() => checkSSO().then(setSsoValid)} />;
+  if (crawlState.lastCrawlStatus === "sso_expired") {
+    return <LoginPrompt onRetry={startCrawl} />;
   }
 
   return (
     <div className="flex flex-col h-full">
       <Header
         crawlState={crawlState}
-        onRefresh={handleRefresh}
+        onRefresh={startCrawl}
         onSettings={() => chrome.runtime.openOptionsPage()}
       />
       <SearchBar value={searchQuery} onChange={setSearchQuery} />
@@ -162,7 +150,6 @@ export default function App() {
           personalMatches={personalMatches}
           onToggleExpand={toggleExpand}
           onReclassify={setReclassifyArticle}
-          onRefresh={refresh}
         />
       )}
       {reclassifyArticle && (
@@ -170,7 +157,6 @@ export default function App() {
           article={reclassifyArticle}
           categories={categories}
           onClose={() => setReclassifyArticle(null)}
-          onReclassified={refresh}
         />
       )}
     </div>

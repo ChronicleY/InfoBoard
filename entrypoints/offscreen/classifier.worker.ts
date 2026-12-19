@@ -1,6 +1,9 @@
 /// <reference lib="webworker" />
 import { classifyWithModel, trainClassifier } from "../../modules/classifier/naiveBayes";
 import type { ClassifierWorkerRequest, ClassifierWorkerResponse } from "../../modules/classifier/workerProtocol";
+import type { ClassifierModel } from "../../modules/types";
+
+let cached: { key: string; model: ClassifierModel } | undefined;
 
 self.addEventListener("message", (event: MessageEvent<ClassifierWorkerRequest>) => {
   const { id, task } = event.data;
@@ -13,12 +16,16 @@ self.addEventListener("message", (event: MessageEvent<ClassifierWorkerRequest>) 
       case "train":
         result = trainClassifier(task.examples, task.version, task.categories, task.retiredCategoryIds);
         break;
-      case "classify":
-        result = classifyWithModel(task.article, task.model);
+      case "classify-batch": {
+        if (task.model) cached = { key: task.modelKey, model: task.model };
+        if (cached?.key !== task.modelKey) {
+          self.postMessage({ id, success: false, error: "MODEL_MISSING" });
+          return;
+        }
+        const { model } = cached;
+        result = task.articles.map((article) => classifyWithModel(article, model));
         break;
-      case "classify-batch":
-        result = task.articles.map((article) => classifyWithModel(article, task.model));
-        break;
+      }
     }
     const response: ClassifierWorkerResponse = { id, success: true, result };
     self.postMessage(response);

@@ -10,7 +10,7 @@ export default defineConfig({
   manifest: {
     name: "SZU 公文通助手",
     description: "深圳大学公文通分类浏览助手",
-    permissions: ["storage", "alarms", "cookies", "offscreen", "unlimitedStorage", "sidePanel"],
+    permissions: ["storage", "alarms", "offscreen", "unlimitedStorage", "sidePanel"],
     action: {},
     side_panel: {
       default_path: "sidepanel.html",

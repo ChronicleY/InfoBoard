@@ -11,68 +11,46 @@ const EMPTY_STATE: CrawlState = {
   totalCount: 0,
 };
 
-const SSO_ERROR = "SSO expired. Please log in to www1.szu.edu.cn.";
-
-export function useCrawlStatus(onUpdate?: () => void) {
+export function useCrawlStatus() {
   const [crawlState, setCrawlState] = useState<CrawlState>(EMPTY_STATE);
+  const request = useRef(0);
 
-  const onUpdateRef = useRef(onUpdate);
-  useEffect(() => {
-    onUpdateRef.current = onUpdate;
-  }, [onUpdate]);
-
-  const refresh = useCallback(async () => {
-    const res = await chrome.runtime.sendMessage({ type: "crawl:status" });
-    if (res?.success) {
-      setCrawlState(res.data as CrawlState);
+  const send = useCallback(async (type: "crawl:status" | "crawl:start") => {
+    const id = ++request.current;
+    if (type === "crawl:start") {
+      setCrawlState({ ...EMPTY_STATE, lastCrawlStatus: "crawling" });
     }
-  }, []);
-
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
-
-  // While a crawl runs, poll its progress and refresh the list so articles
-  // appear incrementally instead of all at once at the end.
-  useEffect(() => {
-    if (crawlState.lastCrawlStatus !== "crawling") return;
-    let cancelled = false;
-
-    const tick = async () => {
-      const res = await chrome.runtime.sendMessage({ type: "crawl:status" });
-      if (cancelled || !res?.success) return;
-      setCrawlState(res.data as CrawlState);
-      onUpdateRef.current?.();
-    };
-
-    const timer = setInterval(tick, 2000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [crawlState.lastCrawlStatus]);
-
-  const startCrawl = useCallback(async () => {
-    setCrawlState((prev) => ({ ...prev, lastCrawlStatus: "crawling", lastCrawlError: null }));
-    const res = await chrome.runtime.sendMessage({ type: "crawl:start" });
-    if (res?.success) {
-      setCrawlState(res.data as CrawlState);
-      onUpdateRef.current?.();
-    } else if (res?.error === "CRAWL_IN_PROGRESS") {
-      // A crawl is already running in the background; polling will track it.
-    } else {
+    try {
+      const res = await chrome.runtime.sendMessage({ type });
+      if (id !== request.current) return;
+      if (res?.success) setCrawlState(res.data as CrawlState);
+      else if (res?.error !== "CRAWL_IN_PROGRESS") throw new Error(res?.error ?? "获取失败");
+    } catch (error) {
+      if (id !== request.current) return;
       setCrawlState((prev) => ({
-        ...prev,
-        lastCrawlStatus: res.error === SSO_ERROR ? "sso_expired" : "error",
-        lastCrawlError: res.error ?? null,
+        ...prev, lastCrawlStatus: "error", lastCrawlError: String(error),
       }));
     }
   }, []);
 
-  const checkSSO = useCallback(async (): Promise<boolean> => {
-    const res = await chrome.runtime.sendMessage({ type: "check:sso" });
-    return res?.success ? (res.data as boolean) : false;
-  }, []);
+  const startCrawl = useCallback(() => send("crawl:start"), [send]);
+  useEffect(() => {
+    void startCrawl();
+  }, [startCrawl]);
 
-  return { crawlState, refresh, startCrawl, checkSSO };
+  useEffect(() => {
+    if (crawlState.lastCrawlStatus !== "crawling") return;
+    let cancelled = false;
+    const poll = async () => {
+      await send("crawl:status");
+      if (!cancelled) timer = setTimeout(poll, 2000);
+    };
+    let timer = setTimeout(poll, 2000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [crawlState.lastCrawlStatus, send]);
+
+  return { crawlState, startCrawl };
 }

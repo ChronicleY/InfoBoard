@@ -7,6 +7,9 @@ import { useCategories } from "../popup/hooks/useCategories";
 
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [bytes, setBytes] = useState<number | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+  const [archiveMessage, setArchiveMessage] = useState("");
   const [saved, setSaved] = useState(false);
   const [coursesText, setCoursesText] = useState("");
   const [classifier, setClassifier] = useState<ClassifierStatus | null>(null);
@@ -42,6 +45,36 @@ export default function App() {
     chrome.storage.onChanged.addListener(onChanged);
     return () => chrome.storage.onChanged.removeListener(onChanged);
   }, [refreshClassifierStatus]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => setBytes(await chrome.storage.local.getBytesInUse(null));
+    const changed = (_changes: unknown, area: string) => {
+      if (area !== "local") return;
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 300);
+    };
+    void refresh();
+    chrome.storage.onChanged.addListener(changed);
+    return () => {
+      clearTimeout(timer);
+      chrome.storage.onChanged.removeListener(changed);
+    };
+  }, []);
+
+  const cleanupArchive = async () => {
+    if (!window.confirm("永久清除已离开列表且未人工标注的归档？清理后无法再用这些归档导入标签。")) return;
+    setCleaning(true);
+    try {
+      const response = await chrome.runtime.sendMessage({ type: "archive:cleanup" });
+      if (!response?.success) throw new Error(response?.error ?? "清理失败");
+      setArchiveMessage("已清理 " + response.data + " 条归档");
+    } catch (error) {
+      setArchiveMessage(String(error));
+    } finally {
+      setCleaning(false);
+    }
+  };
 
   const handleSaveSettings = async (partial: Partial<Settings>) => {
     const response = await chrome.runtime.sendMessage({ type: "settings:save", settings: partial });
@@ -178,6 +211,15 @@ export default function App() {
               ))}
             </select>
           </div>
+        </section>
+        <section className="space-y-3 rounded-lg border border-gray-200 p-4">
+          <h2 className="text-sm font-semibold text-gray-900">本地存储 · {bytes === null ? "统计中" : (bytes / 1048576).toFixed(2) + " MiB"}</h2>
+          <p className="text-xs text-gray-500">过期和删除的公文仍有归档。清理时保留列表内公文、收藏和人工标注样本。</p>
+          <button type="button" disabled={cleaning} onClick={cleanupArchive}
+            className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 disabled:opacity-50">
+            {cleaning ? "清理中…" : "清理未标注的历史归档"}
+          </button>
+          {archiveMessage && <p role="status" className="text-xs text-gray-600">{archiveMessage}</p>}
         </section>
       </div>
 

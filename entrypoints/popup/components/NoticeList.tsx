@@ -9,10 +9,9 @@ interface NoticeListProps {
   personalMatches: Record<string, PersonalMatch>;
   onToggleExpand: (id: string) => void;
   onReclassify: (article: Article) => void;
-  onRefresh: () => void;
 }
 
-export default function NoticeList({ articles, expandedIds, personalMatches, onToggleExpand, onReclassify, onRefresh }: NoticeListProps) {
+export default function NoticeList({ articles, expandedIds, personalMatches, onToggleExpand, onReclassify }: NoticeListProps) {
   if (articles.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-12 text-gray-400">
@@ -55,7 +54,6 @@ export default function NoticeList({ articles, expandedIds, personalMatches, onT
           personalMatch={personalMatches[article.id] || "neutral"}
           onToggleExpand={onToggleExpand}
           onReclassify={onReclassify}
-          onRefresh={onRefresh}
         />
       ))}
 
@@ -73,7 +71,6 @@ export default function NoticeList({ articles, expandedIds, personalMatches, onT
                 personalMatch="irrelevant"
                 onToggleExpand={onToggleExpand}
                 onReclassify={onReclassify}
-                onRefresh={onRefresh}
               />
             ))}
           </div>

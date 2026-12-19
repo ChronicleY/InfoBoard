@@ -10,11 +10,12 @@ import type {
 import { BUILTIN_CATEGORIES } from "../../modules/types";
 import { getClassifierTaxonomy, resolveActiveCategoryId, resolveCategoryId, saveClassifierCategories } from "../../modules/storage/taxonomy";
 
-import { getArticle, getArticles, updateArticle, deleteArticles, upsertArticles } from "../../modules/storage/notices";
+import { getArticleIds, getArticle, getArticles, updateArticle, deleteArticles, upsertArticles } from "../../modules/storage/notices";
 import { getSettings, saveSettings } from "../../modules/storage/settings";
 import { getCrawlState, saveCrawlState } from "../../modules/storage/crawlState";
 import { cleanupExpired } from "../../modules/storage/cleanup";
 import {
+  cleanupArchive,
   commitRollback,
   commitTrainedModel,
   getClassifierState,
@@ -25,9 +26,9 @@ import {
 } from "../../modules/storage/classifier";
 import {
   fetchBoardPage,
-  SSOExpiredError,
+  BOARD_HOME,
   BoardRedirectError,
-  checkSSO,
+  sessionExpired,
 } from "../../modules/crawler/fetcher";
 import {
   parseBoardList,
@@ -44,12 +45,9 @@ import type { ClassificationResult, ClassifierText } from "../../modules/classif
 import type { ClassifierTask, ClassifierWorkerRequest, ClassifierWorkerResponse } from "../../modules/classifier/workerProtocol";
 
 const BOARD_CATEGORIES = ["教务教学", "科研动态", "党务行政", "学生工作", "学术讲座", "校园生活"];
-const BOARD_MAIN_URL = "https://www1.szu.edu.cn/board/";
 
-const CRAWL_TIMEOUT_MS = 10 * 60 * 1000;
 const DETAIL_CONCURRENCY = 4;
 const SAVE_BATCH_SIZE = 12;
-const SSO_ABORT_THRESHOLD = 6;
 const INFOLIST_CAP = 30;
 const DEFAULT_STORAGE_DAYS = 7;
 const LEGACY_MIGRATION_KEY = "meta:classifierLegacyMigrationV1";
@@ -145,6 +143,9 @@ function toClassifierText(article: Article): ClassifierText {
   };
 }
 
+// A rollback can reuse version numbers. Scope the cache to the actual model object.
+const modelKeys = new WeakMap<ClassifierModel, string>();
+
 async function classifyBatch(
   articles: Article[],
   model: ClassifierModel,
@@ -153,12 +154,18 @@ async function classifyBatch(
   const results: Array<{ articleId: string; result: ClassificationResult }> = [];
   for (let start = 0; start < articles.length; start += 80) {
     const batch = articles.slice(start, start + 80);
-    const response = await runClassifierTask({
-      type: "classify-batch",
-      articles: batch.map(toClassifierText),
-      model,
-    });
-    if (!Array.isArray(response)) throw new Error("Classifier Worker returned an invalid batch result");
+    const knownKey = modelKeys.get(model);
+    const modelKey = knownKey ?? crypto.randomUUID();
+    const task = { type: "classify-batch" as const, articles: batch.map(toClassifierText), modelKey };
+    let response;
+    try {
+      response = await runClassifierTask(knownKey ? task : { ...task, model });
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "MODEL_MISSING") throw error;
+      response = await runClassifierTask({ ...task, model });
+    }
+    modelKeys.set(model, modelKey);
+    if (!Array.isArray(response) || response.length !== batch.length) throw new Error("Classifier Worker returned an invalid batch result");
     response.forEach((rawResult, index) => {
       const categoryId = resolveActiveCategoryId(
         rawResult.categoryId ?? model.categories.find((category) => category.name === rawResult.category)?.id ?? "other",
@@ -243,7 +250,6 @@ async function ensureClassifierReady(): Promise<ClassifierModel> {
   }
 }
 
-const SSO_ERROR_MESSAGE = "SSO expired. Please log in to www1.szu.edu.cn.";
 const SSO_ERROR_DETAIL = "登录已过期，请在浏览器中重新登录 www1.szu.edu.cn 后重试";
 
 const infotypeMap: Record<string, string> = {
@@ -257,7 +263,7 @@ const infotypeMap: Record<string, string> = {
  * backfills without touching the UI).
  */
 function resolveCrawlDays(storageDays: number): number {
-  const envValue = import.meta.env.WXT_CRAWL_DAYS;
+  const envValue = import.meta.env?.WXT_CRAWL_DAYS;
   const envDays = Number(envValue);
   if (Number.isFinite(envDays) && envDays > 0) return Math.floor(envDays);
   return storageDays > 0 ? storageDays : DEFAULT_STORAGE_DAYS;
@@ -283,7 +289,6 @@ function findActiveCategory(value: string, taxonomy: Awaited<ReturnType<typeof g
 }
 
 export default defineBackground(() => {
-  console.log("[bg] build 2026-12-11 redirect-only (no body sniffing)");
 
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((error) => {
     console.error("Unable to configure the side panel action:", error);
@@ -384,7 +389,7 @@ export default defineBackground(() => {
       }
       case "settings:save": {
         await saveSettings(message.settings);
-        await cleanupExpired();
+        if (message.settings.storageDays !== undefined) await cleanupExpired();
         return { success: true, data: undefined };
       }
       case "notice:delete": {
@@ -392,10 +397,8 @@ export default defineBackground(() => {
         await addToDeletedIds(message.id);
         return { success: true, data: undefined };
       }
-      case "check:sso": {
-        const ok = await checkSSO();
-        return { success: true, data: ok };
-      }
+      case "archive:cleanup":
+        return { success: true, data: await cleanupArchive() };
       default:
         return { success: false, error: "Unknown message type" };
     }
@@ -462,21 +465,13 @@ export default defineBackground(() => {
       lastCrawlTime: Date.now(),
       lastCrawlError: SSO_ERROR_DETAIL,
     });
-    return { success: false, error: SSO_ERROR_MESSAGE };
+    return crawlStatus();
   }
 
   // === Crawl Orchestrator ===
 
   async function crawlStartLocked(): Promise<MessageResponse<CrawlState>> {
-    const current = await getCrawlState();
-    // If the service worker died mid-crawl, the state stays "crawling" forever —
-    // allow a restart once enough time has passed.
-    const stale = current.lastCrawlStatus === "crawling"
-      && (current.lastCrawlTime ?? 0) < Date.now() - CRAWL_TIMEOUT_MS;
-    if (current.lastCrawlStatus === "crawling" && !stale) {
-      return { success: false, error: "CRAWL_IN_PROGRESS" };
-    }
-
+    // withClassifierJob owns the live lock. A persisted flag can outlive the worker.
     await saveCrawlState({
       lastCrawlStatus: "crawling",
       lastCrawlTime: Date.now(),
@@ -485,7 +480,6 @@ export default defineBackground(() => {
       processedCount: 0,
       totalCount: 0,
     });
-    await cleanupExpired();
 
     // Serialise every crawl-state write so concurrent workers cannot clobber
     // each other's read-modify-write.
@@ -496,6 +490,7 @@ export default defineBackground(() => {
     };
 
     try {
+      await cleanupExpired();
       const model = await ensureClassifierReady();
       const taxonomy = await getClassifierTaxonomy();
 
@@ -506,10 +501,10 @@ export default defineBackground(() => {
       // is treated as a real login problem.
       let mainHtml: string;
       try {
-        console.log("[crawl] Fetching main board page:", BOARD_MAIN_URL);
-        mainHtml = await fetchBoardPage(BOARD_MAIN_URL);
+        console.log("[crawl] Fetching main board page:", BOARD_HOME);
+        mainHtml = await fetchBoardPage(BOARD_HOME);
       } catch (err) {
-        if (err instanceof SSOExpiredError || err instanceof BoardRedirectError) {
+        if (err instanceof BoardRedirectError) {
           return await markSsoExpired();
         }
         throw err;
@@ -518,9 +513,11 @@ export default defineBackground(() => {
       const mainPreviews = parseBoardList(mainHtml).filter((p) =>
         BOARD_CATEGORIES.includes(p.section),
       );
+      if (!mainPreviews.length) throw new Error("无法识别公文通首页，请稍后重试");
       console.log(`[crawl] Main page: ${mainPreviews.length} subscribed articles`);
 
       // Step 2: infolist pages (best effort — one failure must not kill the crawl).
+      let listFailures = 0;
       const allPreviews: ArticlePreview[] = [...mainPreviews];
       for (const section of BOARD_CATEGORIES) {
         const infotype = infotypeMap[section];
@@ -530,7 +527,8 @@ export default defineBackground(() => {
           const infolistHtml = await fetchBoardPage(infolistUrl);
           allPreviews.push(...parseInfolistPage(infolistHtml, section).slice(0, INFOLIST_CAP));
         } catch (err) {
-          if (err instanceof SSOExpiredError) return await markSsoExpired();
+          if (err instanceof BoardRedirectError && await sessionExpired()) return await markSsoExpired();
+          listFailures++;
           console.warn(`[crawl] Infolist fetch failed for ${section}:`, err);
         }
       }
@@ -545,12 +543,11 @@ export default defineBackground(() => {
 
       // Step 4: fetch details concurrently, persisting results in batches so the
       // popup can show them while the crawl is still running.
-      const existingArticles = await getArticles();
-      const existingMap = new Map(existingArticles.map((a) => [a.id, a]));
+      const existingCount = (await getArticleIds()).length;
 
       let detailOk = 0;
       let detailFail = 0;
-      let ssoHits = 0;
+      let loginProbe: Promise<boolean> | undefined;
       let aborted = false;
       let processed = 0;
       let cursor = 0;
@@ -564,10 +561,22 @@ export default defineBackground(() => {
         if (!force && pending.length < SAVE_BATCH_SIZE) return flushChain;
         const batch = pending.splice(0, pending.length);
         flushChain = flushChain.then(async () => {
-          for (const article of batch) existingMap.set(article.id, article);
+          const predictions = await classifyBatch(batch, model, taxonomy);
+          predictions.forEach(({ result }, index) => {
+            const article = batch[index];
+            Object.assign(article, {
+              category: result.category,
+              categoryId: result.categoryId,
+              matchedKeywords: result.matchedKeywords,
+              classificationConfidence: result.confidence,
+              needsReview: result.needsReview,
+              competitionMatch: result.categoryId === "competition"
+                ? matchCompetition(article.title, article.summary) : null,
+            });
+          });
           await upsertArticles(batch);
           savedCount += batch.length;
-          await updateState({ newArticleCount: savedCount, totalArticleCount: existingMap.size });
+          await updateState({ newArticleCount: savedCount, totalArticleCount: existingCount + savedCount });
         });
         return flushChain;
       };
@@ -590,34 +599,6 @@ export default defineBackground(() => {
             const detail = parseBoardDetail(detailHtml);
             const id = getArticleId(preview.url);
 
-            const classification = await runClassifierTask({
-              type: "classify",
-              article: {
-                title: preview.title,
-                summary: detail.summary,
-                bodyText: detail.bodyText,
-                section: preview.section,
-                publisher: detail.publisher,
-                location: detail.location ?? preview.location ?? null,
-                publishDate: detail.publishDate,
-                eventTime: preview.eventTime ?? null,
-                eventDate: detail.eventDate,
-                updatedAt: detail.updatedAt,
-                topic: preview.topic ?? null,
-                titleAttributes: preview.titleAttributes ?? null,
-              },
-              model,
-            });
-            if (!classification || Array.isArray(classification) || !("category" in classification)) {
-              throw new Error("Classifier Worker returned an invalid article result");
-            }
-            const rawClassified = classification as ClassificationResult;
-            const activeCategoryId = resolveActiveCategoryId(rawClassified.categoryId ?? "other", taxonomy);
-            const activeCategory = taxonomy.categories.find((category) => category.id === activeCategoryId)
-              ?? taxonomy.categories.find((category) => category.id === "other")!;
-            const classified = { ...rawClassified, category: activeCategory.name, categoryId: activeCategory.id };
-            const competitionCategory = model.categories.find((category) => category.id === "competition")?.name;
-
             pending.push({
               id,
               title: preview.title,
@@ -633,25 +614,18 @@ export default defineBackground(() => {
               updatedAt: detail.updatedAt,
               topic: preview.topic ?? null,
               titleAttributes: preview.titleAttributes ?? null,
-              category: classified.category,
-              categoryId: classified.categoryId,
-              matchedKeywords: classified.matchedKeywords,
-              classificationConfidence: classified.confidence,
-              needsReview: classified.needsReview,
+              category: "其他",
+              matchedKeywords: [],
               manuallyClassified: false,
-              competitionMatch: classified.category === competitionCategory
-                ? matchCompetition(preview.title, detail.summary)
-                : null,
+              competitionMatch: null,
               favorite: false,
               crawledAt: Date.now(),
             });
             detailOk++;
           } catch (err) {
-            // A single bad/stale article (redirect, deleted post, …) must never
-            // abort the whole crawl. Only repeated login failures stop it.
-            if (err instanceof SSOExpiredError) {
-              ssoHits++;
-              if (ssoHits >= SSO_ABORT_THRESHOLD) aborted = true;
+            if (err instanceof BoardRedirectError) {
+              loginProbe ??= sessionExpired().finally(() => { loginProbe = undefined; });
+              if (await loginProbe) aborted = true;
             }
             detailFail++;
           }
@@ -663,7 +637,10 @@ export default defineBackground(() => {
       };
 
       const workerCount = Math.min(DETAIL_CONCURRENCY, Math.max(1, newPreviews.length));
-      await Promise.all(Array.from({ length: workerCount }, worker));
+      // Drain in-flight writes before releasing the job lock on a batch failure.
+      const workers = await Promise.allSettled(Array.from({ length: workerCount }, worker));
+      const failed = workers.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
       await flush(true);
       await reportProgress(true);
       await flushChain;
@@ -677,24 +654,24 @@ export default defineBackground(() => {
           lastCrawlTime: Date.now(),
           lastCrawlError: SSO_ERROR_DETAIL,
           newArticleCount: savedCount,
-          totalArticleCount: existingMap.size,
+          totalArticleCount: existingCount + savedCount,
         });
-        return { success: false, error: SSO_ERROR_MESSAGE };
+        return crawlStatus();
       }
 
       const status = detailFail > 0 && savedCount === 0
-        ? "error" : detailFail > 0 ? "partial" : "success";
+        ? "error" : detailFail + listFailures > 0 ? "partial" : "success";
 
       let lastError: string | null = null;
       if (status === "error") lastError = `所有 ${detailFail} 篇文章抓取失败`;
-      else if (status === "partial") lastError = `${detailFail} 篇文章详情抓取失败`;
+      else if (status === "partial") lastError = `${listFailures} 个栏目、${detailFail} 篇详情获取失败`;
 
       await updateState({
         lastCrawlTime: Date.now(),
         lastCrawlStatus: status,
         lastCrawlError: lastError,
         newArticleCount: savedCount,
-        totalArticleCount: existingMap.size,
+        totalArticleCount: existingCount + savedCount,
         processedCount: newPreviews.length,
         totalCount: newPreviews.length,
       });
@@ -708,6 +685,9 @@ export default defineBackground(() => {
 
   async function crawlStatus(): Promise<MessageResponse<CrawlState>> {
     const state = await getCrawlState();
+    if (state.lastCrawlStatus === "crawling" && activeClassifierJob !== "crawl") {
+      return { success: true, data: { ...state, lastCrawlStatus: "error", lastCrawlError: "抓取已中断，请重新获取" } };
+    }
     return { success: true, data: state };
   }
 
